@@ -3,6 +3,10 @@
 This workflow can operate with either of two different assurance modes. They
 must not be described as equivalent.
 
+The normative [CLI product contract](cli-product-contract.md) carries these
+assurance distinctions into the target v1 interface. The safeguards described
+as current below remain transitional until that interface is implemented.
+
 ## Enforced
 
 In enforced mode, GitHub branch protection or a repository ruleset provides a

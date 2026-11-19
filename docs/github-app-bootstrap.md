@@ -5,6 +5,11 @@ installation, repository selection, and private-key download must be performed
 by a Moonbreeze owner in GitHub's UI. The scripts in this repository do not
 perform those actions.
 
+The [CLI product contract](cli-product-contract.md) defines the target v1
+interface. This runbook documents the current transitional Python scripts and
+TypeScript `prepare|publish` CLI; owner-only GitHub enrollment remains outside
+both the current and target CLI.
+
 Never paste an App private key, JWT, installation token, or other secret into
 logs, Git, pull requests, issues, or chat. Do not put local credential files in
 this or any other Git repository.

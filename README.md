@@ -5,6 +5,11 @@ private GitHub App and a local TypeScript CLI for preparing an agent branch and
 publishing it as a draft pull request. It does not create the App, install it,
 change repository settings, or merge pull requests.
 
+The normative [CLI product contract](docs/cli-product-contract.md) defines the
+target v1 command hierarchy and policy boundary. The commands documented below
+are the currently implemented transitional surface; they do not yet implement
+the complete v1 contract.
+
 ## Prerequisites
 
 - Python 3.11 or newer
