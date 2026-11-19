@@ -4,14 +4,20 @@ import path from "node:path";
 import { AgentError } from "./error.js";
 
 export const EXPECTED_OWNER = "Moonbreeze";
-export const EXPECTED_REPOSITORIES = ["github-agent-workflow"] as const;
 const CONFIG_KEYS = ["allowed_repositories", "app_id", "expected_owner", "installation_id", "private_key_path"];
+const POLICY_CONFIG_KEYS = [...CONFIG_KEYS, "repository_policies"].sort();
+
+export interface RepositoryPolicy {
+  assuranceMode: "enforced" | "trust-based";
+  trustBasedRiskAccepted: boolean;
+}
 
 export interface Config {
   appId: number;
   installationId: number;
   expectedOwner: string;
   allowedRepositories: string[];
+  repositoryPolicies: Record<string, RepositoryPolicy>;
   privateKeyPath: string;
   path: string;
 }
@@ -80,13 +86,32 @@ export function loadConfig(value?: string, cwd = process.cwd()): Config {
   validateOutsideGit(canonicalConfig, "Config file", currentRoot);
   let raw: unknown;
   try { raw = JSON.parse(readFileSync(configPath, "utf8")); } catch { throw new AgentError("Config file is not readable valid JSON"); }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || JSON.stringify(Object.keys(raw).sort()) !== JSON.stringify(CONFIG_KEYS)) throw new AgentError("Config must contain exactly the documented fields");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AgentError("Config must contain exactly the documented fields");
   const data = raw as Record<string, unknown>;
+  const keys = JSON.stringify(Object.keys(data).sort());
+  const legacy = keys === JSON.stringify(CONFIG_KEYS);
+  if (!legacy && keys !== JSON.stringify(POLICY_CONFIG_KEYS)) throw new AgentError("Config must contain exactly the documented fields");
   for (const name of ["app_id", "installation_id"]) {
     if (!Number.isSafeInteger(data[name]) || (data[name] as number) <= 0) throw new AgentError(`Config field ${name} must be a positive integer`);
   }
   if (data.expected_owner !== EXPECTED_OWNER) throw new AgentError(`Config expected_owner must be ${EXPECTED_OWNER}`);
-  if (!Array.isArray(data.allowed_repositories) || JSON.stringify(data.allowed_repositories) !== JSON.stringify(EXPECTED_REPOSITORIES)) throw new AgentError("Config allowed_repositories must contain only github-agent-workflow");
+  if (!Array.isArray(data.allowed_repositories) || data.allowed_repositories.length === 0 || data.allowed_repositories.some(item => typeof item !== "string" || item.length > 100 || item === "." || item === ".." || !/^[A-Za-z0-9_.-]+$/.test(item)) || new Set(data.allowed_repositories).size !== data.allowed_repositories.length) throw new AgentError("Config allowed_repositories must contain unique valid repository names");
+  const repositories = data.allowed_repositories as string[];
+  const repositoryPolicies = Object.create(null) as Record<string, RepositoryPolicy>;
+  if (legacy) {
+    if (repositories.length !== 1 || repositories[0] !== "github-agent-workflow") throw new AgentError("Config repository_policies is required for this allowlist");
+    repositoryPolicies[repositories[0]] = { assuranceMode: "enforced", trustBasedRiskAccepted: false };
+  } else {
+    const policies = data.repository_policies;
+    if (!policies || typeof policies !== "object" || Array.isArray(policies) || JSON.stringify(Object.keys(policies).sort()) !== JSON.stringify([...repositories].sort())) throw new AgentError("Config repository_policies must exactly match allowed_repositories");
+    for (const repository of repositories) {
+      const value = (policies as Record<string, unknown>)[repository];
+      if (!value || typeof value !== "object" || Array.isArray(value) || JSON.stringify(Object.keys(value).sort()) !== JSON.stringify(["assurance_mode", "trust_based_risk_accepted"])) throw new AgentError("Each repository policy must contain exactly the documented fields");
+      const policy = value as Record<string, unknown>;
+      if ((policy.assurance_mode !== "enforced" && policy.assurance_mode !== "trust-based") || typeof policy.trust_based_risk_accepted !== "boolean" || policy.trust_based_risk_accepted !== (policy.assurance_mode === "trust-based")) throw new AgentError("Repository policy values are invalid");
+      repositoryPolicies[repository] = { assuranceMode: policy.assurance_mode, trustBasedRiskAccepted: policy.trust_based_risk_accepted };
+    }
+  }
   if (typeof data.private_key_path !== "string" || !data.private_key_path || !path.isAbsolute(data.private_key_path)) throw new AgentError("Config private_key_path must be a non-empty absolute path");
   const keyPath = absoluteLexical(data.private_key_path);
   rejectSymlinkComponents(keyPath, "private key");
@@ -95,5 +120,5 @@ export function loadConfig(value?: string, cwd = process.cwd()): Config {
   const canonicalKey = realpathSync(keyPath);
   validateOutsideGit(keyPath, "Private key", currentRoot);
   validateOutsideGit(canonicalKey, "Private key", currentRoot);
-  return { appId: data.app_id as number, installationId: data.installation_id as number, expectedOwner: data.expected_owner, allowedRepositories: [...EXPECTED_REPOSITORIES], privateKeyPath: canonicalKey, path: canonicalConfig };
+  return { appId: data.app_id as number, installationId: data.installation_id as number, expectedOwner: data.expected_owner, allowedRepositories: repositories, repositoryPolicies, privateKeyPath: canonicalKey, path: canonicalConfig };
 }

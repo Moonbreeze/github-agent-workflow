@@ -19,6 +19,7 @@ from github_agent_workflow.github_app import (
     BootstrapError,
     Config,
     EXPECTED_PERMISSIONS,
+    RepositoryPolicy,
     TokenPurpose,
     api_request,
     create_jwt,
@@ -66,6 +67,38 @@ class ConfigTests(ConfigFixture):
         config = self.load()
         self.assertEqual(config.app_id, 123)
         self.assertEqual(config.allowed_repositories, ("github-agent-workflow",))
+        self.assertEqual(config.repository_policies["github-agent-workflow"], RepositoryPolicy("enforced", False))
+
+    def test_valid_multi_repository_policy_config(self) -> None:
+        self.data["allowed_repositories"] = ["github-agent-workflow", "private-repo"]
+        self.data["repository_policies"] = {
+            "github-agent-workflow": {"assurance_mode": "enforced", "trust_based_risk_accepted": False},
+            "private-repo": {"assurance_mode": "trust-based", "trust_based_risk_accepted": True},
+        }
+        self.write_config()
+        config = self.load()
+        self.assertEqual(config.allowed_repositories, ("github-agent-workflow", "private-repo"))
+        self.assertEqual(config.repository_policies["private-repo"].assurance_mode, "trust-based")
+
+    def test_rejects_invalid_allowlists_and_policies(self) -> None:
+        cases = [
+            {**self.data, "allowed_repositories": []},
+            {**self.data, "allowed_repositories": [""], "repository_policies": {"": {"assurance_mode": "enforced", "trust_based_risk_accepted": False}}},
+            {**self.data, "allowed_repositories": ["duplicate", "duplicate"], "repository_policies": {}},
+            {**self.data, "allowed_repositories": ["bad/name"], "repository_policies": {}},
+            {**self.data, "allowed_repositories": ["one", "two"]},
+            {**self.data, "repository_policies": {}},
+            {**self.data, "repository_policies": {"github-agent-workflow": {"assurance_mode": "trust-based", "trust_based_risk_accepted": False}}},
+            {**self.data, "repository_policies": {"github-agent-workflow": {"assurance_mode": "unknown", "trust_based_risk_accepted": False}}},
+            {**self.data, "repository_policies": {"github-agent-workflow": {"assurance_mode": "enforced", "trust_based_risk_accepted": 0}}},
+            {**self.data, "repository_policies": {"github-agent-workflow": {"assurance_mode": "enforced", "trust_based_risk_accepted": False, "extra": True}}},
+        ]
+        for value in cases:
+            with self.subTest(value=value):
+                self.data = value
+                self.write_config()
+                with self.assertRaises(BootstrapError):
+                    self.load()
 
     def test_rejects_extra_field_wrong_type_owner_and_allowlist(self) -> None:
         valid = dict(self.data)
@@ -235,7 +268,7 @@ class ConfigTests(ConfigFixture):
 
 class AuthenticationTests(unittest.TestCase):
     def config(self, key: Path = Path("/secure/app.pem")) -> Config:
-        return Config(123, 456, "Moonbreeze", ("github-agent-workflow",), key, Path("/secure/config.json"))
+        return Config(123, 456, "Moonbreeze", ("github-agent-workflow",), {"github-agent-workflow": RepositoryPolicy("enforced", False)}, key, Path("/secure/config.json"))
 
     def test_jwt_request_to_openssl_and_no_secret_output(self) -> None:
         private_key_contents = "PRIVATE-KEY-CONTENTS"
@@ -285,6 +318,32 @@ class AuthenticationTests(unittest.TestCase):
             payload={"permissions": {"metadata": "read"}},
         )
 
+    def test_multi_repository_command_token_requires_allowlisted_selection(self) -> None:
+        config = Config(
+            123,
+            456,
+            "Moonbreeze",
+            ("one", "two"),
+            {
+                "one": RepositoryPolicy("enforced", False),
+                "two": RepositoryPolicy("enforced", False),
+            },
+            Path("/secure/app.pem"),
+            Path("/secure/config.json"),
+        )
+        request = mock.Mock(return_value={"token": "installation-secret"})
+        with self.assertRaisesRegex(BootstrapError, "required"):
+            mint_installation_token(config, purpose=TokenPurpose.COMMAND, jwt="jwt", request=request)
+        with self.assertRaisesRegex(BootstrapError, "allowlist"):
+            mint_installation_token(config, purpose=TokenPurpose.COMMAND, repository="other", jwt="jwt", request=request)
+        mint_installation_token(config, purpose=TokenPurpose.COMMAND, repository="two", jwt="jwt", request=request)
+        request.assert_called_once_with(
+            "POST",
+            "/app/installations/456/access_tokens",
+            "jwt",
+            payload={"repositories": ["two"], "permissions": dict(EXPECTED_PERMISSIONS)},
+        )
+
     def test_api_request_headers_and_body(self) -> None:
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = b'{"token":"secret"}'
@@ -310,7 +369,7 @@ class AuthenticationTests(unittest.TestCase):
         result = run_with_token(
             self.config(),
             ["tool", "arg"],
-            token_factory=lambda unused, *, purpose: (
+            token_factory=lambda unused, *, purpose, repository: (
                 "child-secret" if purpose is TokenPurpose.COMMAND else "wrong-secret"
             ),
             runner=runner,
@@ -342,6 +401,7 @@ class VerificationTests(unittest.TestCase):
             456,
             "Moonbreeze",
             ("github-agent-workflow",),
+            {"github-agent-workflow": RepositoryPolicy("enforced", False)},
             Path("/secure/app.pem"),
             Path("/secure/config.json"),
         )
@@ -355,7 +415,7 @@ class VerificationTests(unittest.TestCase):
                 "repository_selection": "selected",
                 "permissions": dict(EXPECTED_PERMISSIONS),
             },
-            "/installation/repositories": {
+            "/installation/repositories?per_page=100&page=1": {
                 "total_count": 1,
                 "repositories": [{"full_name": "Moonbreeze/github-agent-workflow"}],
             },
@@ -378,6 +438,19 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(summary["owner"], "Moonbreeze")
         self.assertNotIn("jwt-secret", rendered)
         self.assertNotIn("token-secret", rendered)
+        self.assertEqual(summary["repository_policies"]["github-agent-workflow"]["assurance_mode"], "enforced")
+
+    def test_trust_based_repository_requires_private_true(self) -> None:
+        self.config.repository_policies["github-agent-workflow"] = RepositoryPolicy("trust-based", True)
+        repository = self.responses["/installation/repositories?per_page=100&page=1"]["repositories"][0]
+        for value in (False, None, "true"):
+            with self.subTest(value=value):
+                repository["private"] = value
+                with self.assertRaisesRegex(BootstrapError, "private"):
+                    self.verify()
+        repository.pop("private")
+        with self.assertRaisesRegex(BootstrapError, "private"):
+            self.verify()
 
     def test_owner_failure(self) -> None:
         self.responses["/app"]["owner"]["login"] = "Other"
@@ -385,7 +458,7 @@ class VerificationTests(unittest.TestCase):
             self.verify()
 
     def test_allowlist_failure(self) -> None:
-        self.responses["/installation/repositories"] = {
+        self.responses["/installation/repositories?per_page=100&page=1"] = {
             "total_count": 2,
             "repositories": [
                 {"full_name": "Moonbreeze/github-agent-workflow"},
@@ -393,6 +466,38 @@ class VerificationTests(unittest.TestCase):
             ],
         }
         with self.assertRaisesRegex(BootstrapError, "allowlist"):
+            self.verify()
+
+    def test_repository_verification_retrieves_all_pages(self) -> None:
+        self.config = Config(
+            123,
+            456,
+            "Moonbreeze",
+            ("one", "two"),
+            {
+                "one": RepositoryPolicy("enforced", False),
+                "two": RepositoryPolicy("enforced", False),
+            },
+            Path("/secure/app.pem"),
+            Path("/secure/config.json"),
+        )
+        self.responses["/installation/repositories?per_page=100&page=1"] = {
+            "total_count": 2,
+            "repositories": [{"full_name": "Moonbreeze/one"}],
+        }
+        self.responses["/installation/repositories?per_page=100&page=2"] = {
+            "total_count": 2,
+            "repositories": [{"full_name": "Moonbreeze/two"}],
+        }
+        summary = self.verify()
+        self.assertEqual(summary["repositories"], ["Moonbreeze/one", "Moonbreeze/two"])
+
+    def test_repository_verification_rejects_empty_incomplete_page(self) -> None:
+        self.responses["/installation/repositories?per_page=100&page=1"] = {
+            "total_count": 1,
+            "repositories": [],
+        }
+        with self.assertRaisesRegex(BootstrapError, "response"):
             self.verify()
 
     def test_verification_mints_unrestricted_metadata_token_before_repository_check(self) -> None:
@@ -459,12 +564,61 @@ class CliTests(unittest.TestCase):
                 with self.assertRaises(BootstrapError):
                     self.command_script._arguments([option, "/tmp/config", "--", "tool"])
 
+    def test_command_accepts_repository_selection(self) -> None:
+        self.assertEqual(
+            self.command_script._arguments(["--config", "/tmp/config", "--repository", "repo", "--", "tool"]),
+            ("/tmp/config", "repo", ["tool"]),
+        )
+
+    def test_multi_repository_command_requires_and_threads_selection(self) -> None:
+        config = Config(
+            123,
+            456,
+            "Moonbreeze",
+            ("one", "two"),
+            {
+                "one": RepositoryPolicy("enforced", False),
+                "two": RepositoryPolicy("enforced", False),
+            },
+            Path("/secure/app.pem"),
+            Path("/secure/config.json"),
+        )
+        with mock.patch.object(self.command_script, "load_config", return_value=config), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(self.command_script.main(["--", "tool"]), 2)
+        run = mock.Mock(return_value=0)
+        with mock.patch.object(self.command_script, "load_config", return_value=config), mock.patch.object(self.command_script, "run_with_token", run):
+            self.assertEqual(self.command_script.main(["--repository", "two", "--", "tool"]), 0)
+        run.assert_called_once_with(config, ["tool"], repository="two")
+
     def test_verifier_rejects_abbreviated_and_unknown_options(self) -> None:
         for option in ("--conf", "--unknown"):
             with self.subTest(option=option), mock.patch("sys.stderr", io.StringIO()):
                 with self.assertRaises(SystemExit) as caught:
                     self.verify_script.main([option, "/tmp/config"])
                 self.assertEqual(caught.exception.code, 2)
+
+    def test_verifier_prints_normalized_repository_policies_deterministically(self) -> None:
+        summary = {
+            "owner": "Moonbreeze",
+            "repository_selection": "selected",
+            "repositories": ["Moonbreeze/zeta", "Moonbreeze/alpha"],
+            "repository_policies": {
+                "zeta": {"trust_based_risk_accepted": True, "assurance_mode": "trust-based"},
+                "alpha": {"trust_based_risk_accepted": False, "assurance_mode": "enforced"},
+            },
+            "permissions": {"metadata": "read"},
+        }
+        output = io.StringIO()
+        with mock.patch.object(self.verify_script, "load_config", return_value=mock.sentinel.config), \
+                mock.patch.object(self.verify_script, "verify_installation", return_value=summary), \
+                mock.patch("sys.stdout", output):
+            self.assertEqual(self.verify_script.main(["--config", "/tmp/config"]), 0)
+        self.assertIn(
+            'Repository policies: {"alpha": {"assurance_mode": "enforced", '
+            '"trust_based_risk_accepted": false}, "zeta": {"assurance_mode": "trust-based", '
+            '"trust_based_risk_accepted": true}}\n',
+            output.getvalue(),
+        )
 
 
 if __name__ == "__main__":

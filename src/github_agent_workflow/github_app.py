@@ -18,7 +18,7 @@ import urllib.request
 
 API_BASE = "https://api.github.com"
 EXPECTED_OWNER = "Moonbreeze"
-EXPECTED_REPOSITORIES = ("github-agent-workflow",)
+LEGACY_REPOSITORY = "github-agent-workflow"
 EXPECTED_PERMISSIONS = {
     "metadata": "read",
     "contents": "write",
@@ -31,10 +31,18 @@ CONFIG_KEYS = {
     "allowed_repositories",
     "private_key_path",
 }
+POLICY_CONFIG_KEYS = CONFIG_KEYS | {"repository_policies"}
+POLICY_KEYS = {"assurance_mode", "trust_based_risk_accepted"}
 
 
 class BootstrapError(Exception):
     """A sanitized, user-displayable bootstrap failure."""
+
+
+@dataclass(frozen=True)
+class RepositoryPolicy:
+    assurance_mode: str
+    trust_based_risk_accepted: bool
 
 
 @dataclass(frozen=True)
@@ -43,6 +51,7 @@ class Config:
     installation_id: int
     expected_owner: str
     allowed_repositories: tuple[str, ...]
+    repository_policies: dict[str, RepositoryPolicy]
     private_key_path: Path
     path: Path
 
@@ -153,7 +162,7 @@ def load_config(path: Path | str | None = None, *, cwd: Path | None = None) -> C
         raw = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         raise BootstrapError("Config file is not readable valid JSON") from None
-    if not isinstance(raw, dict) or set(raw) != CONFIG_KEYS:
+    if not isinstance(raw, dict) or set(raw) not in (CONFIG_KEYS, POLICY_CONFIG_KEYS):
         raise BootstrapError("Config must contain exactly the documented fields")
 
     for name in ("app_id", "installation_id"):
@@ -165,12 +174,40 @@ def load_config(path: Path | str | None = None, *, cwd: Path | None = None) -> C
     repositories = raw["allowed_repositories"]
     if (
         not isinstance(repositories, list)
-        or any(not isinstance(item, str) for item in repositories)
-        or tuple(repositories) != EXPECTED_REPOSITORIES
-    ):
-        raise BootstrapError(
-            "Config allowed_repositories must contain only github-agent-workflow"
+        or not repositories
+        or any(
+            not isinstance(item, str)
+            or not item
+            or len(item) > 100
+            or item in (".", "..")
+            or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_." for character in item)
+            for item in repositories
         )
+        or len(set(repositories)) != len(repositories)
+    ):
+        raise BootstrapError("Config allowed_repositories must contain unique valid repository names")
+    policies: dict[str, RepositoryPolicy] = {}
+    if "repository_policies" not in raw:
+        if repositories != [LEGACY_REPOSITORY]:
+            raise BootstrapError("Config repository_policies is required for this allowlist")
+        policies[LEGACY_REPOSITORY] = RepositoryPolicy("enforced", False)
+    else:
+        policy_values = raw["repository_policies"]
+        if (
+            not isinstance(policy_values, dict)
+            or set(policy_values) != set(repositories)
+        ):
+            raise BootstrapError("Config repository_policies must exactly match allowed_repositories")
+        for repository, value in policy_values.items():
+            if not isinstance(value, dict) or set(value) != POLICY_KEYS:
+                raise BootstrapError("Each repository policy must contain exactly the documented fields")
+            mode = value["assurance_mode"]
+            accepted = value["trust_based_risk_accepted"]
+            if mode not in ("enforced", "trust-based") or not isinstance(accepted, bool):
+                raise BootstrapError("Repository policy values are invalid")
+            if accepted is not (mode == "trust-based"):
+                raise BootstrapError("Repository policy risk acceptance does not match assurance mode")
+            policies[repository] = RepositoryPolicy(mode, accepted)
     key_value = raw["private_key_path"]
     if not isinstance(key_value, str) or not key_value or not Path(key_value).is_absolute():
         raise BootstrapError("Config private_key_path must be a non-empty absolute path")
@@ -190,6 +227,7 @@ def load_config(path: Path | str | None = None, *, cwd: Path | None = None) -> C
         installation_id=raw["installation_id"],
         expected_owner=raw["expected_owner"],
         allowed_repositories=tuple(repositories),
+        repository_policies=policies,
         private_key_path=canonical_key_path,
         path=canonical_config_path,
     )
@@ -270,19 +308,26 @@ def mint_installation_token(
     config: Config,
     *,
     purpose: TokenPurpose,
+    repository: str | None = None,
     jwt: str | None = None,
     request: Callable[..., dict[str, Any]] = api_request,
 ) -> str:
-    app_jwt = jwt if jwt is not None else create_jwt(config)
     if purpose is TokenPurpose.COMMAND:
+        if repository is None:
+            if len(config.allowed_repositories) != 1:
+                raise BootstrapError("A repository is required for a multi-repository config")
+            repository = config.allowed_repositories[0]
+        if repository not in config.allowed_repositories:
+            raise BootstrapError("Requested repository is not in the configured allowlist")
         payload = {
-            "repositories": list(config.allowed_repositories),
+            "repositories": [repository],
             "permissions": dict(EXPECTED_PERMISSIONS),
         }
     elif purpose is TokenPurpose.VERIFICATION:
         payload = {"permissions": {"metadata": "read"}}
     else:
         raise BootstrapError("Invalid internal installation-token purpose")
+    app_jwt = jwt if jwt is not None else create_jwt(config)
     response = request(
         "POST",
         f"/app/installations/{config.installation_id}/access_tokens",
@@ -299,12 +344,15 @@ def run_with_token(
     config: Config,
     command: list[str],
     *,
+    repository: str | None = None,
     token_factory: Callable[..., str] = mint_installation_token,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> int:
     if not command:
         raise BootstrapError("A command is required after --")
-    token = token_factory(config, purpose=TokenPurpose.COMMAND)
+    token = token_factory(
+        config, purpose=TokenPurpose.COMMAND, repository=repository
+    )
     child_environment = os.environ.copy()
     child_environment["GH_TOKEN"] = token
     child_environment["GITHUB_TOKEN"] = token
@@ -339,10 +387,6 @@ def verify_installation(
     installation = request(
         "GET", f"/app/installations/{config.installation_id}", app_jwt
     )
-    repositories_response = request(
-        "GET", "/installation/repositories", installation_token
-    )
-
     app_owner = app.get("owner")
     installation_account = installation.get("account")
     if not isinstance(app_owner, dict) or app_owner.get("login") != config.expected_owner:
@@ -366,15 +410,41 @@ def verify_installation(
             "GitHub installation permissions do not exactly match bootstrap permissions"
         )
 
-    repositories = repositories_response.get("repositories")
-    total_count = repositories_response.get("total_count")
-    if not isinstance(repositories, list) or isinstance(total_count, bool) or not isinstance(total_count, int):
-        raise BootstrapError("GitHub repository response is invalid")
+    repositories: list[Any] = []
+    total_count: int | None = None
+    page = 1
+    while total_count is None or len(repositories) < total_count:
+        repositories_response = request(
+            "GET",
+            f"/installation/repositories?per_page=100&page={page}",
+            installation_token,
+        )
+        page_repositories = repositories_response.get("repositories")
+        page_total = repositories_response.get("total_count")
+        if (
+            not isinstance(page_repositories, list)
+            or isinstance(page_total, bool)
+            or not isinstance(page_total, int)
+            or page_total < 0
+            or len(page_repositories) > 100
+            or (total_count is not None and page_total != total_count)
+            or (not page_repositories and len(repositories) < page_total)
+        ):
+            raise BootstrapError("GitHub repository response is invalid")
+        total_count = page_total
+        repositories.extend(page_repositories)
+        if len(repositories) > total_count:
+            raise BootstrapError("GitHub repository response is invalid")
+        page += 1
     full_names: list[str] = []
     for repository in repositories:
         if not isinstance(repository, dict) or not isinstance(repository.get("full_name"), str):
             raise BootstrapError("GitHub repository response is invalid")
         full_names.append(repository["full_name"])
+        name = repository["full_name"].removeprefix(f"{config.expected_owner}/")
+        policy = config.repository_policies.get(name)
+        if policy is not None and policy.assurance_mode == "trust-based" and repository.get("private") is not True:
+            raise BootstrapError("Trust-based assurance is permitted only for private repositories")
     expected_full_names = [
         f"{config.expected_owner}/{name}" for name in config.allowed_repositories
     ]
@@ -384,5 +454,12 @@ def verify_installation(
         "owner": config.expected_owner,
         "repository_selection": "selected",
         "repositories": sorted(full_names),
+        "repository_policies": {
+            name: {
+                "assurance_mode": policy.assurance_mode,
+                "trust_based_risk_accepted": policy.trust_based_risk_accepted,
+            }
+            for name, policy in sorted(config.repository_policies.items())
+        },
         "permissions": dict(EXPECTED_PERMISSIONS),
     }

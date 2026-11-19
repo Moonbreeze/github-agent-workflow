@@ -42,9 +42,11 @@ it is an identifier, not a private key, but do not substitute guessed values.
 ## 2. Install the App (Moonbreeze owner)
 
 Install it only on the **Moonbreeze** account. Choose **Only select
-repositories**, select exactly **Moonbreeze/github-agent-workflow**, and select
-nothing else. Record the numeric installation ID from the installation URL or
-installation details.
+repositories**. Each repository requires owner approval before enrollment;
+manually select exactly the approved repositories represented in the local
+allowlist and select nothing else. Record the numeric installation ID from the
+installation URL or installation details. Do not commit a real/private fleet
+inventory.
 
 Return to the App settings and generate/download one private key. Key download
 is an owner action. Transfer it to the local operator using an approved secret
@@ -70,6 +72,12 @@ mode `0600`. Create `config.json` there with mode `0600`, based on the tracked
   "installation_id": 12345678,
   "expected_owner": "Moonbreeze",
   "allowed_repositories": ["github-agent-workflow"],
+  "repository_policies": {
+    "github-agent-workflow": {
+      "assurance_mode": "enforced",
+      "trust_based_risk_accepted": false
+    }
+  },
   "private_key_path": "/home/OPERATOR/.config/github-agent-workflow/github-app.private-key.pem"
 }
 ```
@@ -83,11 +91,23 @@ chmod 600 "${XDG_CONFIG_HOME:-$HOME/.config}/github-agent-workflow/github-app.pr
 chmod 600 "${XDG_CONFIG_HOME:-$HOME/.config}/github-agent-workflow/config.json"
 ```
 
-The config schema is exact: it must contain precisely `app_id`,
-`installation_id`, `expected_owner`, `allowed_repositories`, and
-`private_key_path`, with no missing or extra fields. In this bootstrap,
-`expected_owner` is fixed to `Moonbreeze`, and `allowed_repositories` is fixed
-to only `github-agent-workflow`.
+The config schema is exact. It contains `app_id`, `installation_id`,
+`expected_owner`, `allowed_repositories`, `repository_policies`, and
+`private_key_path`, with no missing or extra fields. `expected_owner` is fixed
+to `Moonbreeze`. The allowlist must be a non-empty, unique list of valid GitHub
+repository names. `repository_policies` must be keyed by exactly every allowlist
+name, with no missing or extra entries. Each value has exactly
+`assurance_mode` (`enforced` or `trust-based`) and the boolean
+`trust_based_risk_accepted`; the boolean must be false for enforced and true for
+trust-based. The legacy exact five-field schema is accepted only when the
+allowlist is exactly `["github-agent-workflow"]`; it normalizes to enforced with
+risk acceptance false.
+
+Trust-based mode is eligible only for private GitHub Free repositories after
+the owner explicitly accepts that local safeguards are not a server-side
+security boundary. The code does not determine the GitHub plan or verify branch
+protection. Keep the approved fleet configuration local; the tracked example is
+only the public enforced pilot.
 
 Neither the config nor private-key path may contain a symbolic-link component.
 The config and key must each be regular files with exactly one hard link and
@@ -122,8 +142,11 @@ extra installed repositories remain visible. It then uses inspection-only
 repository selection, every accessible repository, and returned permission
 maps. It changes no App, installation, or repository configuration. It
 requires Moonbreeze ownership, `selected` repository mode, exactly the
-configured repository, and exactly the three expected permission entries and
-levels.
+configured repositories, and exactly the three expected permission entries and
+levels. Its verification result includes normalized repository policies and rejects any trust-based
+repository observed as public in repository metadata. It requests no
+Administration permission and does not inspect the GitHub plan or branch
+protection.
 
 The API observations are a point-in-time check. The owner must still inspect
 the GitHub UI to confirm the App visibility remains **Only on this account**
@@ -137,15 +160,27 @@ verification after any App or installation change.
 Verification is a separately invoked preflight. The command wrapper does not
 run it automatically.
 
+For every enforced repository, the owner must inspect GitHub and verify the
+intended server-side branch protection or ruleset. For every trust-based
+repository, the owner must verify that it remains private and GitHub Free and
+reconfirm the explicitly accepted lack of a server-side boundary. These are
+owner checks, not claims made by the verifier.
+
 To run a command, without printing or persisting its token:
 
 ```sh
 python3 scripts/with-github-app-token.py -- COMMAND [ARGS...]
 ```
 
-The command token is explicitly restricted to the configured repository names
-and exactly the approved Metadata, Contents, and Pull requests permission
-levels.
+For a multi-repository config, an explicit allowlisted repository is required:
+
+```sh
+python3 scripts/with-github-app-token.py --repository NAME -- COMMAND [ARGS...]
+```
+
+The sole repository in a single-repository config is selected implicitly. The
+command token is explicitly restricted to exactly the selected repository and
+the approved Metadata, Contents, and Pull requests permission levels.
 
 Invoking either script begins network access to GitHub for token issuance. The
 verifier performs its one token-issuance `POST` followed by inspection `GET`
@@ -156,13 +191,19 @@ push branches, create pull requests, or merge.
 ## 5. Prepare and publish an agent branch (optional local CLI)
 
 With Node.js 24 or newer and Git installed, run `npm install` and `npm run
-build` in `agent-cli/`. The CLI uses the same documented configuration fields,
-fixed values, and credential security rules as the Python bootstrap. The public
+build` in `agent-cli/`. The CLI uses the same documented configuration schema,
+normalized policies, and credential security rules as the Python bootstrap. The
+public
 reference pilot completed successfully on 2026-11-10 through PR #1. The App bot
 authored and pushed the agent branch and opened the PR; the server-side ruleset
 rejected a direct `main` update; the owner independently approved; a later App
 commit dismissed the stale approval; and the owner re-approved and merged. The
 pilot did not use CI: the agreed local checks were visible in the PR body.
+
+After repository inspection, both commands print the normalized assurance mode.
+The enforced notice reminds the operator that server-side controls require
+owner verification. The trust-based notice warns that no server-side security
+boundary exists and that the owner accepted that risk.
 
 ```sh
 npm run cli -- prepare --task TASK-SLUG [--config PATH]
@@ -178,7 +219,7 @@ bot identity with repository-local Git configuration.
 `publish` requires an HTTPS GitHub fetch origin and checks the allowlisted
 origin, absence of a separate push URL or Git URL rewrites, clean worktree, and current
 `agent/TASK-SLUG` locally before minting a token or making an API request. Its
-installation token is limited to the configured repository with Metadata read,
+installation token is limited to the inspected current repository with Metadata read,
 Contents write, and Pull requests write. Git receives it only through a
 process-scoped askpass environment, not in arguments, remote configuration,
 output, or persistent credential storage. The push uses the validated

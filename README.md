@@ -38,7 +38,11 @@ change repository settings, or merge pull requests.
    ```
 
 Use `--config /absolute/path/config.json` before `--` to select a non-default
-configuration. There is intentionally no token-printing mode.
+configuration. With a multi-repository configuration, select one allowlisted
+target using `--repository NAME` before `--`; omission fails safely. A
+single-repository configuration selects its sole repository implicitly. The
+write token is scoped to exactly that one repository. There is intentionally no
+token-printing mode.
 
 Creating local directories and configuration files performs no network access.
 Network access begins only when the operator separately invokes the verifier or
@@ -57,8 +61,17 @@ npm install
 npm run build
 ```
 
-It uses the same documented configuration fields, fixed values, and credential
-security rules as the Python bootstrap. The public reference pilot completed
+It uses the same documented configuration and credential security rules as the
+Python bootstrap. Each repository must be owner-approved before enrollment,
+manually added to the selected-repository App installation, and listed in both
+`allowed_repositories` and the exact-keyed `repository_policies` object. A policy
+selects `enforced` with `trust_based_risk_accepted: false`, or `trust-based` with
+that flag `true`. Trust-based enrollment is only eligible for private GitHub
+Free repositories whose owner explicitly accepts the lack of a server-side
+security boundary. The tools do not verify the GitHub plan or branch protection.
+The legacy five-field configuration remains accepted only for the single public
+`github-agent-workflow` pilot and normalizes to enforced mode. Do not commit a
+private fleet inventory. The public reference pilot completed
 successfully on 2026-11-10 through PR #1. From the configured, allowlisted
 repository, prepare a task branch:
 
@@ -71,6 +84,10 @@ credentials, repository, exact HTTPS origin owner and allowlist, task, and
 branch locally before contacting GitHub. It creates or switches only to
 `agent/<task>`, retrieves the authenticated App identity, and sets
 repository-local bot name and email values.
+Both `prepare` and `publish` display the selected repository's assurance mode.
+For enforced mode, the owner must verify the server-side controls; for
+trust-based mode, the notice states that no server-side security boundary exists
+and that the owner accepted the risk.
 
 After committing the work, publish it:
 
@@ -81,8 +98,8 @@ npm run cli -- publish --title "Implement issue 123" --body-file ./pr-body.md [-
 `--body TEXT` may replace `--body-file`; they are mutually exclusive. `publish`
 validates the clean worktree, allowlisted origin, and current `agent/<task>`
 branch before authentication. It mints a short-lived token limited to the
-configured repository with Metadata read, Contents write, and Pull requests
-write; pushes only that branch to its canonical GitHub HTTPS URL with
+inspected current repository with Metadata read, Contents write, and Pull
+requests write; pushes only that branch to its canonical GitHub HTTPS URL with
 process-scoped askpass authentication, credential helpers disabled, and
 pre-push hooks bypassed; then creates a draft PR when none exists or updates
 only the title and body of the sole existing open PR for that head. An existing

@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Owner: {summary['owner']}")
     print(f"Repository selection: {summary['repository_selection']}")
     print("Repositories: " + ", ".join(summary["repositories"]))
+    print("Repository policies: " + json.dumps(summary["repository_policies"], sort_keys=True))
     print("Permissions: " + json.dumps(summary["permissions"], sort_keys=True))
     return 0
 

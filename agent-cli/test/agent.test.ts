@@ -28,9 +28,35 @@ function fixture(): { root: string; configPath: string; key: string; data: Recor
 
 test("strict config accepts only the fixed schema and allowlist", () => {
   const good = fixture();
-  assert.equal(loadConfig(good.configPath, good.root).appId, 123);
+  const loaded = loadConfig(good.configPath, good.root);
+  assert.equal(loaded.appId, 123);
+  assert.deepEqual(loaded.repositoryPolicies["github-agent-workflow"], { assuranceMode: "enforced", trustBasedRiskAccepted: false });
   for (const changed of [{ ...good.data, extra: true }, { ...good.data, app_id: "123" }, { ...good.data, expected_owner: "Other" }, { ...good.data, allowed_repositories: ["other"] }]) {
     writeFileSync(good.configPath, JSON.stringify(changed), { mode: 0o600 }); chmodSync(good.configPath, 0o600);
+    assert.throws(() => loadConfig(good.configPath, good.root), AgentError);
+  }
+});
+
+test("multi-repository policies are normalized and invalid policies are rejected", () => {
+  const good = fixture();
+  const policies = {
+    "github-agent-workflow": { assurance_mode: "enforced", trust_based_risk_accepted: false },
+    "private-repo": { assurance_mode: "trust-based", trust_based_risk_accepted: true },
+  };
+  const multi = { ...good.data, allowed_repositories: ["github-agent-workflow", "private-repo"], repository_policies: policies };
+  writeFileSync(good.configPath, JSON.stringify(multi)); chmodSync(good.configPath, 0o600);
+  assert.equal(loadConfig(good.configPath, good.root).repositoryPolicies["private-repo"].assuranceMode, "trust-based");
+  for (const changed of [
+    { ...good.data, allowed_repositories: ["one", "two"] },
+    { ...good.data, allowed_repositories: ["same", "same"], repository_policies: {} },
+    { ...good.data, allowed_repositories: ["bad/name"], repository_policies: {} },
+    { ...good.data, repository_policies: {} },
+    { ...good.data, repository_policies: { "github-agent-workflow": { assurance_mode: "trust-based", trust_based_risk_accepted: false } } },
+    { ...good.data, repository_policies: { "github-agent-workflow": { assurance_mode: "unknown", trust_based_risk_accepted: false } } },
+    { ...good.data, repository_policies: { "github-agent-workflow": { assurance_mode: "enforced", trust_based_risk_accepted: 0 } } },
+    { ...good.data, repository_policies: { "github-agent-workflow": { assurance_mode: "enforced", trust_based_risk_accepted: false, extra: true } } },
+  ]) {
+    writeFileSync(good.configPath, JSON.stringify(changed)); chmodSync(good.configPath, 0o600);
     assert.throws(() => loadConfig(good.configPath, good.root), AgentError);
   }
 });
@@ -67,7 +93,7 @@ test("symlink checks preserve relative and tilde dot-dot components", () => {
   }
 });
 
-const config: Config = { appId: 123, installationId: 456, expectedOwner: "Moonbreeze", allowedRepositories: ["github-agent-workflow"], privateKeyPath: "/secure/key", path: "/secure/config" };
+const config: Config = { appId: 123, installationId: 456, expectedOwner: "Moonbreeze", allowedRepositories: ["github-agent-workflow"], repositoryPolicies: { "github-agent-workflow": { assuranceMode: "enforced", trustBasedRiskAccepted: false } }, privateKeyPath: "/secure/key", path: "/secure/config" };
 
 test("origin parsing and repository allowlist are exact", async () => {
   assert.throws(() => parseOrigin("git@github.com:Moonbreeze/github-agent-workflow.git"), /HTTPS/);
@@ -153,6 +179,25 @@ test("prepare rejects an invalid task before branch changes, auth, or network", 
   assert.deepEqual(calls.map(args => args[0]), ["rev-parse", "remote", "config", "config"]);
 });
 
+test("prepare and publish emit mode-specific assurance notices after repository inspection", async () => {
+  const local = fixture();
+  const runner: Runner = async (_command, args) => {
+    if (args[0] === "rev-parse") return { code: 0, stdout: `${local.root}\n` };
+    if (args[0] === "remote") return { code: 0, stdout: "https://github.com/Moonbreeze/github-agent-workflow.git\n" };
+    if (args[0] === "config") return { code: 1, stdout: "" };
+    if (args[0] === "status") return { code: 0, stdout: "dirty" };
+    throw new Error("unexpected command");
+  };
+  const notices: string[] = [];
+  await assert.rejects(prepare("../bad", local.configPath, { cwd: local.root, runner, notice: message => notices.push(message) }), /lowercase slug/);
+  assert.match(notices.pop() ?? "", /enforced.*owner verification/i);
+
+  local.data.repository_policies = { "github-agent-workflow": { assurance_mode: "trust-based", trust_based_risk_accepted: true } };
+  writeFileSync(local.configPath, JSON.stringify(local.data)); chmodSync(local.configPath, 0o600);
+  await assert.rejects(publish("Title", undefined, local.configPath, { cwd: local.root, runner, notice: message => notices.push(message) }), /clean/);
+  assert.match(notices.pop() ?? "", /trust-based.*no server-side security boundary.*owner/i);
+});
+
 test("bot identity uses repository-local git config only", async () => {
   const calls: string[][] = [];
   const runner: Runner = async (_command, args) => { calls.push(args); return { code: 0, stdout: "" }; };
@@ -161,11 +206,13 @@ test("bot identity uses repository-local git config only", async () => {
   assert.equal(calls.flat().includes("--global"), false);
 });
 
-test("command token is repository-scoped with exact permissions", async () => {
+test("command token is scoped to one validated repository with exact permissions", async () => {
   let observed: unknown;
-  const token = await mintCommandToken(config, "jwt-secret", async (method, endpoint, auth, payload) => { observed = { method, endpoint, auth, payload }; return { token: "token-secret" }; });
+  const request = async (method: string, endpoint: string, auth: string, payload?: object) => { observed = { method, endpoint, auth, payload }; return { token: "token-secret" }; };
+  const token = await mintCommandToken(config, "jwt-secret", "github-agent-workflow", request);
   assert.equal(token, "token-secret");
   assert.deepEqual(observed, { method: "POST", endpoint: "/app/installations/456/access_tokens", auth: "jwt-secret", payload: { repositories: ["github-agent-workflow"], permissions: COMMAND_PERMISSIONS } });
+  await assert.rejects(mintCommandToken(config, "jwt-secret", "other", request), /allowlist/);
 });
 
 test("push uses canonical HTTPS, disables helpers and hooks, and keeps token out of argv", async () => {

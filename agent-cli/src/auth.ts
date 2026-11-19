@@ -35,8 +35,9 @@ export const apiRequest: Request = async (method, apiPath, token, payload) => {
   try { return await response.json(); } catch { throw new AgentError("GitHub API returned an invalid response"); }
 };
 
-export async function mintCommandToken(config: Config, jwt: string, request: Request = apiRequest): Promise<string> {
-  const result = await request("POST", `/app/installations/${config.installationId}/access_tokens`, jwt, { repositories: config.allowedRepositories, permissions: COMMAND_PERMISSIONS });
+export async function mintCommandToken(config: Config, jwt: string, repository: string, request: Request = apiRequest): Promise<string> {
+  if (!config.allowedRepositories.includes(repository)) throw new AgentError("Requested repository is not in the configured allowlist");
+  const result = await request("POST", `/app/installations/${config.installationId}/access_tokens`, jwt, { repositories: [repository], permissions: COMMAND_PERMISSIONS });
   const token = result && typeof result === "object" ? (result as Record<string, unknown>).token : undefined;
   if (typeof token !== "string" || !token) throw new AgentError("GitHub API did not return an installation token");
   return token;
