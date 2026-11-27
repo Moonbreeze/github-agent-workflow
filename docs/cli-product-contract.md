@@ -2,12 +2,11 @@
 
 **Normative contract version: v1**
 
-This document defines the target v1 command-line product. It is normative for
-future implementation, but it is not a claim that v1 is implemented today.
-The [transitional surface](#compatibility-and-migration) currently consists of
-the TypeScript `github-agent-pr prepare|publish` CLI and two Python scripts.
-Where older documentation describes those commands, it describes current
-transitional behavior rather than the complete v1 interface below.
+This document defines the v1 command-line product. The supported implementation
+is the TypeScript `github-agent` binary. The currently implemented scope is
+config validation, authentication, installation inspection through `status`,
+`prepare`, `publish`, and `token exec`. `doctor` and repository planning and
+onboarding remain specified future behavior and are not implemented.
 
 Normative terms **MUST**, **MUST NOT**, **SHOULD**, and **MAY** have their usual
 requirements meaning.
@@ -15,10 +14,9 @@ requirements meaning.
 ## Product and authority boundary
 
 V1 has one authoritative TypeScript CLI and policy engine, exposed as
-`github-agent`. Skills, documentation-driven workflows, and Python entry points
-are adapters or transitional shims only. V1 adapters MUST invoke the TypeScript
-engine for policy decisions and MUST NOT become independent policy or security
-boundaries. Skill text is guidance, not enforcement.
+`github-agent`. There are no supported Python command entry points or
+`github-agent-pr` alias. Skill text and documentation are guidance, not
+enforcement.
 
 The CLI is a local operator tool. Its checks reduce mistakes; they do not
 create a server-side security boundary. GitHub branch protection or rulesets
@@ -438,26 +436,7 @@ failed observation, validation, temporary-file operation, or replacement
 leaves the exact prior five-field file intact. There is no automatic migration,
 backup/journal artifact, second legacy case, or standalone migration lifecycle.
 
-The following are transitional, not v1-complete:
-
-| Current entry point | V1 destination | Transitional facts |
-| --- | --- | --- |
-| `github-agent-pr prepare` | `github-agent prepare` | Current TypeScript behavior has local prepare safeguards, but not the complete v1 common options, JSON envelope, exit classes, or approval interface. |
-| `github-agent-pr publish` | `github-agent publish` | Current TypeScript behavior pushes an agent branch and creates/updates a draft PR with the documented partial outcome, but not the complete v1 common options, JSON envelope, exit classes, or approval interface. |
-| `scripts/verify-github-app-installation.py` | `github-agent doctor` (with observations also used by `status`) | Current Python verification is inspection-oriented and returns handled failures as status 2. It is not yet a TypeScript adapter. |
-| `scripts/with-github-app-token.py` | `github-agent token exec` | Current Python wrapper already selects one allowlisted repository, avoids token printing/persistence, and returns the child status after launch. Handled wrapper failures return 2. It is not yet a TypeScript adapter. |
-
-Today the TypeScript CLI maps all handled and unexpected failures to status 1;
-the Python scripts map handled `BootstrapError` failures to status 2. Those are
-compatibility facts, not v1 exit-class compliance. Existing entry points MAY
-remain during a documented migration window, preserving their current security
-constraints. Once a v1 replacement exists, they SHOULD emit a non-secret
-deprecation warning naming the replacement for at least one documented release
-before removal. A shim MUST NOT weaken exact repository scoping, permission
-limits, credential-file checks, redaction, agent-branch restrictions, or the
-no-merge boundary.
-
-No current entry point is claimed to delegate to the future TypeScript engine.
-Migration is complete only when policy decisions have one TypeScript
-implementation and every retained Python or skill entry point is an adapter to
-it rather than a parallel implementation.
+The prior `github-agent-pr` binary and Python verification/token scripts were
+removed in the intentional breaking v1 migration. They have no compatibility
+aliases. Operators must invoke `github-agent`; policy decisions now have one
+TypeScript implementation.

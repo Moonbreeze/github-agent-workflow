@@ -2,13 +2,12 @@
 
 This is an owner-operated bootstrap for one private GitHub App. Creation,
 installation, repository selection, and private-key download must be performed
-by a Moonbreeze owner in GitHub's UI. The scripts in this repository do not
+by a Moonbreeze owner in GitHub's UI. The CLI in this repository does not
 perform those actions.
 
-The [CLI product contract](cli-product-contract.md) defines the target v1
-interface. This runbook documents the current transitional Python scripts and
-TypeScript `prepare|publish` CLI; owner-only GitHub enrollment remains outside
-both the current and target CLI.
+The [CLI product contract](cli-product-contract.md) defines the v1 interface.
+This runbook documents the supported TypeScript `github-agent` commands;
+owner-only GitHub enrollment remains outside the CLI.
 
 Never paste an App private key, JWT, installation token, or other secret into
 logs, Git, pull requests, issues, or chat. Do not put local credential files in
@@ -104,9 +103,7 @@ repository names. `repository_policies` must be keyed by exactly every allowlist
 name, with no missing or extra entries. Each value has exactly
 `assurance_mode` (`enforced` or `trust-based`) and the boolean
 `trust_based_risk_accepted`; the boolean must be false for enforced and true for
-trust-based. The legacy exact five-field schema is accepted only when the
-allowlist is exactly `["github-agent-workflow"]`; it normalizes to enforced with
-risk acceptance false.
+trust-based. Operational commands reject the removed legacy five-field schema.
 
 Trust-based mode is eligible only for private GitHub Free repositories after
 the owner explicitly accepts that local safeguards are not a server-side
@@ -119,28 +116,28 @@ The config and key must each be regular files with exactly one hard link and
 mode `0600`; their containing directories must have mode `0700`. These checks
 are applied to each credential file before that file is read or otherwise used.
 
-The helper accepts an alternate config only through `--config PATH`; the same
-location and mode rules apply.
+The CLI accepts an alternate config only through a leading `--config PATH`
+before the command; the same location and mode rules apply.
 
 Creating these directories and local files performs no network access. Network
-access begins only when the operator invokes one of the scripts in the next
+access begins only when the operator invokes a networked command in the next
 section.
 
 ## 4. Verify before use
 
-Run:
+From `agent-cli/`, run:
 
 ```sh
-python3 scripts/verify-github-app-installation.py
+npm run cli -- status
 ```
 
 To verify an alternate configuration, use the exact syntax:
 
 ```sh
-python3 scripts/verify-github-app-installation.py --config PATH
+npm run cli -- --config PATH status
 ```
 
-The verifier performs one ephemeral installation-token issuance `POST`. That
+`status` performs one ephemeral installation-token issuance `POST`. That
 token requests only Metadata read and deliberately has no repository filter so
 extra installed repositories remain visible. It then uses inspection-only
 `GET` requests to read the App and installation identity, installation
@@ -159,45 +156,45 @@ the GitHub UI to confirm the App visibility remains **Only on this account**
 ruleset grants branch-protection bypass, no extra repositories are set for
 future installation, and no separate credential or policy has expanded
 access. Private visibility and branch-protection/ruleset bypass cannot be
-established by the App and installation endpoints used by the verifier. Re-run
+established by the App and installation endpoints used by `status`. Re-run
 verification after any App or installation change.
 
-Verification is a separately invoked preflight. The command wrapper does not
-run it automatically.
+Status is a separately invoked preflight. `prepare`, `publish`, and `token
+exec` do not run it automatically.
 
 For every enforced repository, the owner must inspect GitHub and verify the
 intended server-side branch protection or ruleset. For every trust-based
 repository, the owner must verify that it remains private and GitHub Free and
 reconfirm the explicitly accepted lack of a server-side boundary. These are
-owner checks, not claims made by the verifier.
+owner checks, not claims made by `status`.
 
-To run a command, without printing or persisting its token:
-
-```sh
-python3 scripts/with-github-app-token.py -- COMMAND [ARGS...]
-```
-
-For a multi-repository config, an explicit allowlisted repository is required:
+From `agent-cli/`, to run a command without printing or persisting its token:
 
 ```sh
-python3 scripts/with-github-app-token.py --repository NAME -- COMMAND [ARGS...]
+npm run cli -- token exec --repository Moonbreeze/REPOSITORY -- COMMAND [ARGS...]
 ```
 
-The sole repository in a single-repository config is selected implicitly. The
-command token is explicitly restricted to exactly the selected repository and
+For an alternate config, common options remain before `token`, and the exact
+allowlisted `OWNER/NAME` remains explicit:
+
+```sh
+npm run cli -- --config PATH token exec --repository Moonbreeze/REPOSITORY -- COMMAND [ARGS...]
+```
+
+Repository selection is never implicit. The command token is explicitly
+restricted to exactly the selected repository and
 the approved Metadata, Contents, and Pull requests permission levels.
 
-Invoking either script begins network access to GitHub for token issuance. The
-verifier performs its one token-issuance `POST` followed by inspection `GET`
-requests. A command run by the wrapper may make additional network requests.
-The Python bootstrap remains inspection-oriented and unchanged. It does not
-push branches, create pull requests, or merge.
+Invoking either command begins network access to GitHub for token issuance.
+`status` performs its token-issuance `POST` followed by inspection `GET`
+requests. A child run by `token exec` may make additional network requests.
+The CLI does not perform App installation, repository enrollment, or merge.
 
 ## 5. Prepare and publish an agent branch (optional local CLI)
 
 With Node.js 24 or newer and Git installed, run `npm install` and `npm run
-build` in `agent-cli/`. The CLI uses the same documented configuration schema,
-normalized policies, and credential security rules as the Python bootstrap. The
+build` in `agent-cli/`. The CLI uses the documented configuration schema,
+normalized policies, and credential security rules. The
 public
 reference pilot completed successfully on 2026-11-10 through PR #1. The App bot
 authored and pushed the agent branch and opened the PR; the server-side ruleset
@@ -211,9 +208,9 @@ owner verification. The trust-based notice warns that no server-side security
 boundary exists and that the owner accepted that risk.
 
 ```sh
-npm run cli -- prepare --task TASK-SLUG [--config PATH]
+npm run cli -- prepare --task TASK-SLUG --approve
 # make and commit the intended changes
-npm run cli -- publish --title "TITLE" [--body "TEXT" | --body-file PATH] [--config PATH]
+npm run cli -- publish --title "TITLE" --body-file PATH --approve
 ```
 
 `prepare` requires a clean worktree and performs credential, exact
@@ -238,4 +235,5 @@ push occurs before PR API creation or update, so a later API failure may leave
 a pushed branch without a PR; rerun `publish` to recover.
 
 `main` and `master` are valid PR bases but protected from pushes. The CLI has no
-merge command or behavior and cannot wrap arbitrary commands.
+merge command or behavior. Its only arbitrary child execution surface is the
+exact repository-scoped `token exec` command documented above.

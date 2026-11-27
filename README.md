@@ -1,20 +1,18 @@
 # GitHub Agent Workflow
 
-This repository contains the original Python bootstrap for a narrowly scoped
-private GitHub App and a local TypeScript CLI for preparing an agent branch and
-publishing it as a draft pull request. It does not create the App, install it,
-change repository settings, or merge pull requests.
+This repository contains one TypeScript CLI for a narrowly scoped private
+GitHub App. It validates and inspects the protected local inventory, prepares
+agent branches, publishes draft pull requests, and runs a child with a
+repository-scoped token. It does not create or install the App, onboard
+repositories, change repository settings, or merge pull requests.
 
 The normative [CLI product contract](docs/cli-product-contract.md) defines the
-target v1 command hierarchy and policy boundary. The commands documented below
-are the currently implemented transitional surface; they do not yet implement
-the complete v1 contract.
+v1 command hierarchy and policy boundary. Repository planning and onboarding
+remain owner procedures and are not implemented by this CLI.
 
 ## Prerequisites
 
-- Python 3.11 or newer
-- `openssl` on `PATH`
-- Node.js 24 or newer and Git on `PATH` (for the local PR CLI)
+- Node.js 24 or newer and Git on `PATH`
 - A Moonbreeze owner who can create and install the private GitHub App
 
 ## Local setup
@@ -24,64 +22,61 @@ the complete v1 contract.
 2. Keep the downloaded key and the completed JSON configuration outside every
    Git repository, under
    `${XDG_CONFIG_HOME:-$HOME/.config}/github-agent-workflow/` by default.
-3. Verify the installation:
+3. Build and verify the installation:
 
    ```sh
-   python3 scripts/verify-github-app-installation.py
+   cd agent-cli
+   npm install
+   npm run build
+   npm run cli -- status
    ```
 
    For an alternate configuration:
 
    ```sh
-   python3 scripts/verify-github-app-installation.py --config PATH
+   npm run cli -- --config PATH status
    ```
 
 4. Run a GitHub CLI command with a token present only in its child environment:
 
    ```sh
-   python3 scripts/with-github-app-token.py -- gh repo view Moonbreeze/github-agent-workflow
+   npm run cli -- token exec --repository Moonbreeze/github-agent-workflow -- \
+     gh repo view Moonbreeze/github-agent-workflow
    ```
 
-Use `--config /absolute/path/config.json` before `--` to select a non-default
-configuration. With a multi-repository configuration, select one allowlisted
-target using `--repository NAME` before `--`; omission fails safely. A
-single-repository configuration selects its sole repository implicitly. The
-write token is scoped to exactly that one repository. There is intentionally no
+Use `--config /absolute/path/config.json` before the command to select a
+non-default configuration. `token exec` always requires one exact `OWNER/NAME`.
+The token is scoped to that repository and is supplied only as replacement
+`GH_TOKEN` and `GITHUB_TOKEN` values in the child environment. There is no
 token-printing mode.
 
 Creating local directories and configuration files performs no network access.
-Network access begins only when the operator separately invokes the verifier or
-the command wrapper. The verifier issues one ephemeral-token `POST` followed by
-inspection `GET` requests. The wrapper issues a token request, and its wrapped
-child command may also use the network. Verification is an explicit preflight;
-the command wrapper does not run it automatically.
+`status` uses a metadata-only, installation-wide inspection token
+and paginates the complete selected-repository inventory. `token exec` issues a
+separate token for exactly one active repository; its child may use the network.
 
 ## Local agent pull-request lifecycle
 
 The TypeScript package is self-contained under `agent-cli/`:
 
-```sh
-cd agent-cli
-npm install
-npm run build
-```
+The package exposes exactly one binary, `github-agent`.
 
-It uses the same documented configuration and credential security rules as the
-Python bootstrap. Each repository must be owner-approved before enrollment,
+It enforces the documented configuration and credential security rules. Each
+repository must be owner-approved before enrollment,
 manually added to the selected-repository App installation, and listed in both
 `allowed_repositories` and the exact-keyed `repository_policies` object. A policy
 selects `enforced` with `trust_based_risk_accepted: false`, or `trust-based` with
 that flag `true`. Trust-based enrollment is only eligible for private GitHub
 Free repositories whose owner explicitly accepts the lack of a server-side
 security boundary. The tools do not verify the GitHub plan or branch protection.
-The legacy five-field configuration remains accepted only for the single public
-`github-agent-workflow` pilot and normalizes to enforced mode. Do not commit a
-private fleet inventory. The public reference pilot completed
+The operational commands require the exact six-field v1 inventory. The legacy
+five-field pilot configuration is not accepted by these commands. Do not commit
+a private fleet inventory. The public reference pilot completed
 successfully on 2026-11-10 through PR #1. From the configured, allowlisted
 repository, prepare a task branch:
 
 ```sh
-npm run cli -- prepare --task issue-123 [--config PATH]
+npm run cli -- prepare --task issue-123 --approve
 ```
 
 `prepare` requires a clean worktree and validates the configuration,
@@ -97,7 +92,7 @@ and that the owner accepted the risk.
 After committing the work, publish it:
 
 ```sh
-npm run cli -- publish --title "Implement issue 123" --body-file ./pr-body.md [--config PATH]
+npm run cli -- publish --title "Implement issue 123" --body-file ./pr-body.md --approve
 ```
 
 `--body TEXT` may replace `--body-file`; they are mutually exclusive. `publish`
@@ -118,8 +113,9 @@ storage. Pushes to `main`, `master`, and non-agent branches are rejected. The
 fetch origin must be HTTPS; SSH origins, separate push URLs, and Git URL
 rewrites are rejected before authentication. Push authentication accepts only
 the expected GitHub HTTPS username and password prompts.
-The CLI has exactly `prepare` and `publish`: **it has no merge capability and no
-arbitrary-command wrapper**. Review and merge remain human-controlled.
+The CLI has no merge capability. Its only arbitrary child execution surface is
+the exact, active-repository-scoped `token exec` command. Review and merge
+remain human-controlled.
 
 See [Workflow assurance modes](docs/workflow-assurance.md) for the distinction
 between server-side enforcement and the accepted risks of trust-based use. The

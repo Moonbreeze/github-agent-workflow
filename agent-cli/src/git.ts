@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { AgentError } from "./error.js";
 import type { Config } from "./config.js";
+import type { OperationReport } from "./report.js";
 
 export interface RunResult { code: number; stdout: string; }
 export type Runner = (command: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<RunResult>;
@@ -65,6 +66,8 @@ export function assertPushableBranch(branch: string): void {
   if (branch === "main" || branch === "master" || !/^agent\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(branch)) throw new AgentError("Current branch must be a valid agent/<task> branch and cannot be main or master");
 }
 
+export function isPreparedBranch(branch: string): boolean { try { assertPushableBranch(branch); return true; } catch { return false; } }
+
 export async function ensureClean(repo: Repository, runner: Runner = runProcess): Promise<void> {
   if ((await git(runner, repo.root, ["status", "--porcelain"])).stdout.trim()) throw new AgentError("Git worktree must be clean");
 }
@@ -75,17 +78,30 @@ export async function currentBranch(repo: Repository, runner: Runner = runProces
   return branch;
 }
 
-export async function switchAgentBranch(repo: Repository, branch: string, runner: Runner = runProcess): Promise<void> {
+export async function switchAgentBranch(repo: Repository, branch: string, runner: Runner = runProcess, report?: OperationReport): Promise<"unchanged" | "created" | "switched"> {
   await ensureClean(repo, runner);
   const current = (await git(runner, repo.root, ["symbolic-ref", "--quiet", "--short", "HEAD"], [0, 1])).stdout.trim();
-  if (current === branch) return;
+  if (current === branch) { report?.localChanges.push({ operation: "switch_branch", outcome: "unchanged", target: branch }); return "unchanged"; }
   const exists = await git(runner, repo.root, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], [0, 1]);
-  await git(runner, repo.root, exists.code === 0 ? ["switch", branch] : ["switch", "-c", branch]);
+  const operation = exists.code === 0 ? "switch_branch" : "create_branch";
+  try { await git(runner, repo.root, exists.code === 0 ? ["switch", branch] : ["switch", "-c", branch]); }
+  catch (error) { report?.localChanges.push({ operation, outcome: "failed", target: branch }); throw error; }
+  report?.localChanges.push({ operation, outcome: "changed", target: branch });
+  return exists.code === 0 ? "switched" : "created";
 }
 
-export async function setLocalIdentity(repo: Repository, slug: string, appId: number, runner: Runner = runProcess): Promise<void> {
-  await git(runner, repo.root, ["config", "--local", "user.name", `${slug}[bot]`]);
-  await git(runner, repo.root, ["config", "--local", "user.email", `${appId}+${slug}[bot]@users.noreply.github.com`]);
+export async function setLocalIdentity(repo: Repository, slug: string, appId: number, runner: Runner = runProcess, report?: OperationReport): Promise<void> {
+  const desired: Array<{ key: string; value: string; operation: "set_git_user_name" | "set_git_user_email" }> = [
+    { key: "user.name", value: `${slug}[bot]`, operation: "set_git_user_name" },
+    { key: "user.email", value: `${appId}+${slug}[bot]@users.noreply.github.com`, operation: "set_git_user_email" },
+  ];
+  for (const item of desired) {
+    const current = await git(runner, repo.root, ["config", "--local", "--get", item.key], [0, 1]);
+    if (current.code === 0 && current.stdout.trim() === item.value) { report?.localChanges.push({ operation: item.operation, outcome: "unchanged", target: item.value }); continue; }
+    try { await git(runner, repo.root, ["config", "--local", item.key, item.value]); }
+    catch (error) { report?.localChanges.push({ operation: item.operation, outcome: "failed", target: item.value }); throw error; }
+    report?.localChanges.push({ operation: item.operation, outcome: "changed", target: item.value });
+  }
 }
 
 export async function pushBranch(repo: Repository, branch: string, token: string, runner: Runner = runProcess): Promise<void> {
@@ -94,5 +110,5 @@ export async function pushBranch(repo: Repository, branch: string, token: string
   const env = { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: "0", GITHUB_AGENT_INSTALLATION_TOKEN: token };
   const destination = `https://github.com/${repo.owner}/${repo.name}.git`;
   const result = await runner("git", ["-c", "credential.helper=", "-c", "credential.interactive=never", "-c", "credential.useHttpPath=false", "push", "--no-verify", destination, `HEAD:refs/heads/${branch}`], { cwd: repo.root, env });
-  if (result.code !== 0) throw new AgentError("Git push failed");
+  if (result.code !== 0) throw new AgentError("Git push failed", "PUSH_FAILED", "remote_operation_failed");
 }

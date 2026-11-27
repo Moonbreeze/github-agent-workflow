@@ -1,10 +1,10 @@
 {
-  "name": "github-agent-pr",
+  "name": "github-agent",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": {
-    "github-agent-pr": "dist/bin.js"
+    "github-agent": "dist/bin.js"
   },
   "engines": {
     "node": ">=24"

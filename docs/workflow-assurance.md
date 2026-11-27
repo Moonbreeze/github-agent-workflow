@@ -4,8 +4,9 @@ This workflow can operate with either of two different assurance modes. They
 must not be described as equivalent.
 
 The normative [CLI product contract](cli-product-contract.md) carries these
-assurance distinctions into the target v1 interface. The safeguards described
-as current below remain transitional until that interface is implemented.
+assurance distinctions into the currently implemented TypeScript `github-agent`
+interface. Doctor and repository-onboarding commands remain possible future
+work; they are not part of the current CLI surface.
 
 ## Enforced
 
@@ -37,10 +38,11 @@ The absence of server-side protection must be reported explicitly as an
 accepted risk. It must not be presented as equivalent to a protected branch.
 This mode is eligible only for private repositories on GitHub Free, after owner
 approval, and requires an exact policy entry with `"assurance_mode":
-"trust-based"` and `"trust_based_risk_accepted": true`. The verifier rejects a
-trust-based repository observed as public, but it does not verify the GitHub
-plan or the absence/presence of server-side protection. The owner must verify
-eligibility and explicitly record acceptance before enrollment.
+"trust-based"` and `"trust_based_risk_accepted": true`. The read-only `status`
+command rejects a trust-based repository observed as public, but it does not
+verify the GitHub plan or the absence/presence of server-side protection. The
+owner must verify eligibility and explicitly record acceptance before
+enrollment.
 
 ## Current CLI safeguards
 
